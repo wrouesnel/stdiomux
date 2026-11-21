@@ -4,6 +4,7 @@ go 1.23
 
 require (
 	github.com/libp2p/go-buffer-pool v0.0.2
+	github.com/libp2p/go-yamux/v5 v5.1.0
 	github.com/stretchr/testify v1.7.0
 )
 
