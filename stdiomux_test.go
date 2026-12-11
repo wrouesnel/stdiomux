@@ -182,6 +182,26 @@ func closes(t *testing.T, fn func() error) {
 	}
 }
 
+// shortCloseWait makes Close wait less for a write in progress, for the test.
+func shortCloseWait(t *testing.T) {
+	old := closeWait
+	closeWait = 100 * time.Millisecond
+	t.Cleanup(func() { closeWait = old })
+}
+
+// stuckSessionCloses gets a session's sender stuck writing to conn, which nothing reads,
+// and checks the session still closes.
+func stuckSessionCloses(t *testing.T, conn *Conn) {
+	t.Helper()
+	sess, err := Client(conn, nil)
+	require.NoError(t, err)
+	s, err := sess.OpenStream(context.Background())
+	require.NoError(t, err)
+	go func() { _, _ = s.Write(make([]byte, 1<<20)) }() // more than any pipe buffers
+	time.Sleep(50 * time.Millisecond)
+	closes(t, sess.Close)
+}
+
 func TestPipeHalfCloses(t *testing.T) {
 	a, b := link(t)
 	client, err := Client(a, nil)
