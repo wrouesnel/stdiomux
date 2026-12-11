@@ -316,13 +316,21 @@ func (s *Session) close(shutdownErr error, sendGoAway bool, errCode uint32) erro
 	if sendGoAway && errCode != goAwayNormal {
 		// wait for write loop to exit
 		// We need to write the current frame completely before sending a goaway.
-		// This will wait for at most s.config.ConnectionWriteTimeout
-		<-s.sendDoneCh
-		ga := s.goAway(errCode)
-		if err := s.conn.SetWriteDeadline(time.Now().Add(goAwayWaitTime)); err == nil {
-			_, _ = s.conn.Write(ga[:]) // there's nothing we can do on error here
+		// This waits for at most s.config.ConnectionWriteTimeout: a conn without write
+		// deadlines, such as one over pipes, doesn't end a stuck write itself. If the
+		// sender is still writing then, the GoAway isn't sent, and closing the conn
+		// ends the write.
+		timer := time.NewTimer(s.config.ConnectionWriteTimeout)
+		select {
+		case <-s.sendDoneCh:
+			ga := s.goAway(errCode)
+			if err := s.conn.SetWriteDeadline(time.Now().Add(goAwayWaitTime)); err == nil {
+				_, _ = s.conn.Write(ga[:]) // there's nothing we can do on error here
+			}
+			s.conn.SetWriteDeadline(time.Time{})
+		case <-timer.C:
 		}
-		s.conn.SetWriteDeadline(time.Time{})
+		timer.Stop()
 	}
 
 	s.conn.Close()

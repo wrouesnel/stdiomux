@@ -43,6 +43,9 @@ Only the sender changes: either end can be stock yamux.
   everything written before it has been delivered, which gives the delivery rate. When
   the queueing delay goes over 10 ms, data is paced to 90% of the delivery rate until
   the queue drains, then at the delivery rate, rising 5% a ping while no queue builds.
+- `CloseWithError` waits at most `ConnectionWriteTimeout` for the sender to finish its
+  frame before sending the GoAway, rather than counting on a write deadline the conn may
+  not have. If the sender is still writing then, the GoAway isn't sent.
 
 On a 10 Mbit link, with another stream downloading, a stream's round trip takes 11-22 ms
 against 160-210 ms with stock yamux. Downloads lose 1-5% at 10 Mbit and about 6% at
