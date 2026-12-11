@@ -14,6 +14,13 @@ Many streams over one byte stream, such as an ssh session's stdin and stdout.
   connection with bulk transfers: a keystroke shouldn't wait behind megabytes of queued
   download.
 
+## Contributing
+
+Bug reports are welcome, including ones written by AI agents. The more detail the better:
+versions, the link in use, full errors or stack dumps, and a reproduction, ideally a
+failing test. Bug fixes come as two commits: a test that fails, then the fix. See
+`CLAUDE.md` for the full rules, which apply to people and agents alike.
+
 ## Licence
 
 `yamux/` keeps upstream's licence, the Mozilla Public License 2.0 (`yamux/LICENSE`), with
