@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/wrouesnel/stdiomux/yamux"
 )
 
 func TestFrames(t *testing.T) {
@@ -189,17 +191,36 @@ func shortCloseWait(t *testing.T) {
 	t.Cleanup(func() { closeWait = old })
 }
 
-// stuckSessionCloses gets a session's sender stuck writing to conn, which nothing reads,
-// and checks the session still closes.
-func stuckSessionCloses(t *testing.T, conn *Conn) {
+// stuckSession starts a session over conn, which nothing reads, and gets its sender stuck
+// writing.
+func stuckSession(t *testing.T, conn *Conn, config *yamux.Config) *yamux.Session {
 	t.Helper()
-	sess, err := Client(conn, nil)
+	sess, err := Client(conn, config)
 	require.NoError(t, err)
 	s, err := sess.OpenStream(context.Background())
 	require.NoError(t, err)
 	go func() { _, _ = s.Write(make([]byte, 1<<20)) }() // more than any pipe buffers
 	time.Sleep(50 * time.Millisecond)
-	closes(t, sess.Close)
+	return sess
+}
+
+// stuckSessionCloses gets a session's sender stuck writing to conn, which nothing reads,
+// and checks the session still closes.
+func stuckSessionCloses(t *testing.T, conn *Conn) {
+	t.Helper()
+	closes(t, stuckSession(t, conn, nil).Close)
+}
+
+// CloseWithError, which sends a GoAway once its sender is done, still closes a session
+// whose sender is stuck, over a Conn, which has no write deadlines to end the write.
+func TestCloseWithErrorStuckWrite(t *testing.T) {
+	shortCloseWait(t)
+	r, _ := io.Pipe()
+	_, w := io.Pipe()
+	config := DefaultConfig()
+	config.ConnectionWriteTimeout = 200 * time.Millisecond
+	sess := stuckSession(t, NewConn(r, w, r, w), config)
+	closes(t, func() error { return sess.CloseWithError(42) })
 }
 
 func TestPipeHalfCloses(t *testing.T) {
