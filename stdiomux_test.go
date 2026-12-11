@@ -135,6 +135,53 @@ func TestConnClose(t *testing.T) {
 	require.ErrorIs(t, err, net.ErrClosed)
 }
 
+// Closing a link whose writer is stuck, the far end gone and nothing reading what it
+// writes, ends the write: the session closes rather than waiting on its sender forever.
+func TestConnCloseStuckWrite(t *testing.T) {
+	t.Run("write", func(t *testing.T) {
+		r, _ := io.Pipe() // nothing is ever written to read
+		_, w := io.Pipe() // nothing ever reads what's written
+		c := NewConn(r, w, r, w)
+		written := make(chan error, 1)
+		go func() {
+			_, err := c.Write([]byte("stuck"))
+			written <- err
+		}()
+		time.Sleep(50 * time.Millisecond) // the write is under way, and stuck
+		require.NoError(t, c.Close())
+		select {
+		case err := <-written:
+			require.Error(t, err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("the stuck write wasn't ended by Close")
+		}
+	})
+	t.Run("session", func(t *testing.T) {
+		r, _ := io.Pipe()
+		_, w := io.Pipe()
+		sess, err := Client(NewConn(r, w, r, w), nil)
+		require.NoError(t, err)
+		go func() { _, _ = sess.Ping() }() // a frame its sender gets stuck writing
+		time.Sleep(50 * time.Millisecond)
+		closes(t, sess.Close)
+	})
+}
+
+// closes calls fn, and fails if it doesn't return within 5 s.
+func closes(t *testing.T, fn func() error) {
+	t.Helper()
+	closed := make(chan struct{})
+	go func() {
+		_ = fn()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close hung on a stuck sender")
+	}
+}
+
 func TestPipeHalfCloses(t *testing.T) {
 	a, b := link(t)
 	client, err := Client(a, nil)
