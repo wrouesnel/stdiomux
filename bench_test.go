@@ -14,8 +14,8 @@ import (
 )
 
 // pipe returns an OS pipe. A polled one is non-blocking, as os.Pipe makes it, and Go's
-// poller waits on it; a blocking one, as a program's standard input and output often are,
-// blocks a thread in each read and write.
+// poller waits on it. A blocking one is as a program's standard input and output often
+// are: NewConn reads and writes it through a polled file of its own.
 func pipe(b *testing.B, blocking bool) (r, w *os.File) {
 	b.Helper()
 	if blocking {

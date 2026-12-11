@@ -3,9 +3,12 @@
 package stdiomux
 
 import (
+	"bytes"
+	"context"
 	"os"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -43,4 +46,67 @@ func TestCloseStuckWriteNoClosers(t *testing.T) {
 	shortCloseWait(t)
 	r, w := blockingPipes(t)
 	stuckSessionCloses(t, NewConn(r, w))
+}
+
+// blocking reports whether f's open file is in blocking mode.
+func blocking(t *testing.T, f *os.File) bool {
+	t.Helper()
+	sc, err := f.SyscallConn()
+	require.NoError(t, err)
+	var nb bool
+	require.NoError(t, sc.Control(func(fd uintptr) { nb = isNonblock(int(fd)) }))
+	return !nb
+}
+
+// A Conn over a file it has to put in non-blocking mode, such as a socket, puts it back
+// before Session.Close returns, whether or not a write was stuck, so that the program can
+// exit, or start another Conn over the same file, at once.
+func TestCloseRestoresBlocking(t *testing.T) {
+	shortCloseWait(t)
+	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
+	require.NoError(t, err)
+	f, peer := os.NewFile(uintptr(fds[0]), "socket"), os.NewFile(uintptr(fds[1]), "peer")
+	t.Cleanup(func() { _ = f.Close(); _ = peer.Close() })
+	require.True(t, blocking(t, f))
+	for i := range 50 {
+		stuck := i%10 == 0 // nothing reads the peer, so a big write gets stuck
+		conn := NewConn(f, f)
+		require.False(t, blocking(t, f), "the Conn reads the socket in non-blocking mode")
+		sess, err := Client(conn, nil)
+		require.NoError(t, err)
+		if stuck {
+			s, err := sess.OpenStream(context.Background())
+			require.NoError(t, err)
+			go func() { _, _ = s.Write(make([]byte, 1<<20)) }()
+			time.Sleep(50 * time.Millisecond)
+		}
+		closes(t, sess.Close) // its receiver is stuck reading, and maybe its sender writing
+		require.True(t, blocking(t, f), "round %d: the socket was left in non-blocking mode", i)
+	}
+}
+
+// A write that fails of itself while Close waits for it, as when the far end goes away,
+// returns at once, not once Close gives up waiting.
+func TestWriteFailingDuringClose(t *testing.T) {
+	var p [2]int
+	require.NoError(t, syscall.Pipe(p[:]))
+	rd, w := os.NewFile(uintptr(p[0]), "r"), os.NewFile(uintptr(p[1]), "w")
+	t.Cleanup(func() { _ = rd.Close(); _ = w.Close() })
+	c := NewConn(bytes.NewReader(nil), w)
+	written := make(chan error, 1)
+	go func() {
+		_, err := c.Write(make([]byte, 1<<20)) // more than the pipe holds
+		written <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+	require.NoError(t, c.Close()) // waits up to closeWait for the write
+	start := time.Now()
+	require.NoError(t, rd.Close()) // the far end goes away: the write fails
+	select {
+	case err := <-written:
+		require.Error(t, err)
+		require.Less(t, time.Since(start), closeWait/2)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the write didn't return")
+	}
 }
