@@ -81,15 +81,30 @@ func (c *Conn) Write(p []byte) (int, error) {
 	return c.w.Write(p)
 }
 
-// Close closes the closers, once, but only between writes: yamux closes its connection
+// closeWait is how long Close waits for a write in progress to finish before closing the
+// closers anyway.
+var closeWait = 2 * time.Second
+
+// Close closes the closers, once, preferably between writes: yamux closes its connection
 // while its sender may still be writing, which some pipes, such as an ssh channel's, can't
-// take. It doesn't wait for a write that's stuck: closing the closers ends that.
+// take. A write that's stuck, as one into a pipe nothing reads any more is, isn't waited for
+// longer than closeWait: closing the closers is what ends it, and yamux's Session.Close
+// waits for its sender to finish.
 func (c *Conn) Close() error {
 	c.once.Do(func() {
 		close(c.closed)
+		wait := closeWait
 		go func() {
-			c.writeMu.Lock()
-			defer c.writeMu.Unlock()
+			between := make(chan struct{})
+			go func() {
+				c.writeMu.Lock()
+				c.writeMu.Unlock() //nolint:staticcheck // waiting for the write, not guarding anything
+				close(between)
+			}()
+			select {
+			case <-between:
+			case <-time.After(wait):
+			}
 			for _, cl := range c.closers {
 				_ = cl.Close()
 			}
